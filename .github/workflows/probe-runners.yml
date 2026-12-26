@@ -1,1 +1,16 @@
-name: probe
+name: probe-runners
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-15, macos-latest, macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.label }}
+    steps:
+      - run: |
+          echo LABEL=${{ matrix.label }}
+          sw_vers
+          xcodebuild -version
+          ls -d /Applications/Xcode*.app
