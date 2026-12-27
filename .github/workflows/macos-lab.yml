@@ -48,7 +48,7 @@ jobs:
   images:
     if: ${{ !inputs.export_build_inputs }}
     runs-on: macos-26-intel
-    timeout-minutes: 360
+    timeout-minutes: 480
     env:
       UNIXNU_IPSW_JOBS: 16
       HOMEBREW_NO_AUTO_UPDATE: 1
