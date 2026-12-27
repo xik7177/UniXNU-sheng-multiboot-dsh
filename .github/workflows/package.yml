@@ -198,16 +198,34 @@ jobs:
           xcrun clang -c "$RUNNER_TEMP/oc.c" -o "$RUNNER_TEMP/oc.o"
           "$HOST_TOOLS/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc2.o"
           "$HOST_TOOLS/llvm-objcopy" --redefine-sym=foo=bar "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc3.o"
-          # --- core scripts hardcode $(brew --prefix llvm)/bin/llvm-objcopy ---
-          # build-adreno740-accelerator.py resolves llvm = Path(brew --prefix llvm)/bin and calls
-          # that absolute path, bypassing PATH. Expose the LLVM 23 shim at that exact location.
+          # --- core scripts hardcode $(brew --prefix llvm)/bin/<tool> ---
+          # Several scripts (build-adreno740-accelerator.py, build-ath12k-wifi.py, ...)
+          # resolve llvm = Path(brew --prefix llvm)/bin and call absolute paths, bypassing PATH.
+          # Provide a complete Homebrew-llvm-style bin dir with only binary utilities
+          # (never clang/lld, so Xcode clang still compiles XNU/macOS).
           BREW_LLVM_PREFIX="$(brew --prefix llvm 2>/dev/null || echo /usr/local/opt/llvm)"
           BREW_LLVM_BIN="$BREW_LLVM_PREFIX/bin"
           if [ -L "$BREW_LLVM_PREFIX" ] && [ ! -d "$BREW_LLVM_PREFIX" ]; then sudo rm -f "$BREW_LLVM_PREFIX"; fi
           sudo mkdir -p "$BREW_LLVM_BIN"
+          for t in "$LLVM_PREFIX"/bin/llvm-*; do
+            [ -e "$t" ] || continue
+            n="$(basename "$t")"
+            [ "$n" = "llvm-objcopy" ] && continue
+            sudo ln -sfn "$t" "$BREW_LLVM_BIN/$n"
+          done
+          # conda LLVM 23 tools are suffixed; wrap them unsuffixed with the right dylib path.
+          for t in "$CONDA_ENV"/bin/*-23; do
+            [ -e "$t" ] || continue
+            n="$(basename "$t" | sed 's/-23$//')"
+            [ "$n" = "llvm-objcopy" ] && continue
+            printf '#!/bin/bash\nexport DYLD_LIBRARY_PATH="%s/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"\nexec "%s" "$@"\n' "$CONDA_ENV" "$t" > "$HOST_TOOLS/$n"
+            chmod +x "$HOST_TOOLS/$n"
+            sudo ln -sfn "$HOST_TOOLS/$n" "$BREW_LLVM_BIN/$n"
+          done
           sudo ln -sfn "$HOST_TOOLS/llvm-objcopy" "$BREW_LLVM_BIN/llvm-objcopy"
-          echo "brew llvm shim: $BREW_LLVM_BIN/llvm-objcopy"
+          echo "brew llvm shim dir: $BREW_LLVM_BIN ($(ls "$BREW_LLVM_BIN" | wc -l | tr -d ' ') tools)"
           "$BREW_LLVM_BIN/llvm-objcopy" --version
+          "$BREW_LLVM_BIN/llvm-nm" -g --defined-only "$RUNNER_TEMP/oc.o"
           "$BREW_LLVM_BIN/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc4.o"
           # --- bootstrap rustup from upstream: brew's rustup formula drags in llvm + z3 source builds ---
           export RUSTUP_HOME="$HOME/.rustup"
