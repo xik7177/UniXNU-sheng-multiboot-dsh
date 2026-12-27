@@ -151,7 +151,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install dtc mtools ninja bison pkgconf unifdef openssl@3 zstd blacktop/tap/ipsw glslang
+          brew install dtc mtools ninja bison pkgconf unifdef openssl@3 blacktop/tap/ipsw glslang
           # --- prebuilt LLVM (official release) instead of compiling LLVM from source ---
           # Homebrew has no Intel/Tahoe bottle; a source build takes 2-4 hours.
           LLVM_VERSION="19.1.7"
