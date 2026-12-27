@@ -216,6 +216,17 @@ jobs:
           "$BREW_LLVM_BIN/llvm-objcopy" --version
           "$BREW_LLVM_BIN/llvm-nm" -g --defined-only "$RUNNER_TEMP/oc.o"
           "$BREW_LLVM_BIN/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc4.o"
+          # --- ld.lld for patch-xnu-entry-probe.py assemble() / assemble_c() ---
+          # The probe calls tool('ld.lld'); conda llvm-tools-23 has no lld, so use the
+          # prebuilt LLVM 19 linker and expose it both on PATH and in EXTRA_BIN.
+          if [ -x "$LLVM_PREFIX/bin/ld.lld" ]; then
+            ln -sfn "$LLVM_PREFIX/bin/ld.lld" "$HOST_TOOLS/ld.lld"
+            sudo ln -sfn "$LLVM_PREFIX/bin/ld.lld" "$BREW_LLVM_BIN/ld.lld"
+          else
+            echo "FATAL: prebuilt LLVM missing bin/ld.lld"; exit 1
+          fi
+          "$HOST_TOOLS/ld.lld" --version
+          command -v ld.lld
           # --- bootstrap rustup from upstream: brew's rustup formula drags in llvm + z3 source builds ---
           export RUSTUP_HOME="$HOME/.rustup"
           export CARGO_HOME="$HOME/.cargo"
