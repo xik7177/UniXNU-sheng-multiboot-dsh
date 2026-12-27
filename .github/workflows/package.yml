@@ -180,13 +180,24 @@ jobs:
           done
           LLD_PREFIX="$LLVM_PREFIX"
           BISON_PREFIX=$(brew --prefix bison)
-          # build-native-metal-plugin.py does a host env check for llvm-objcopy on PATH;
-          # put ONLY that tool on PATH (keep the LLVM clang off PATH so XNU builds with Xcode clang).
+          # --- LLVM 23 llvm-objcopy from conda-forge for MachO host operations ---
+          # LLVM 19 (prebuilt release) lacks MachO --remove-section / --globalize-symbol / --redefine-sym;
+          # the official workflow uses Homebrew llvm 23, which we install here from conda instead.
+          CONDA_ENV="$RUNNER_TEMP/conda-llvm23"
+          mkdir -p "$RUNNER_TEMP/mm" "$CONDA_ENV"
+          curl -fLsS --retry 5 --retry-delay 5 "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$RUNNER_TEMP/mm" bin/micromamba
+          "$RUNNER_TEMP/mm/bin/micromamba" create -y -p "$CONDA_ENV" -c conda-forge --no-rc --no-env "llvm-tools-23=23.1.7"
           HOST_TOOLS="$RUNNER_TEMP/host-tools"
           mkdir -p "$HOST_TOOLS"
-          ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$HOST_TOOLS/llvm-objcopy"
+          printf '#!/bin/bash\nexport DYLD_LIBRARY_PATH="%s/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"\nexec "%s/bin/llvm-objcopy-23" "$@"\n' "$CONDA_ENV" "$CONDA_ENV" > "$HOST_TOOLS/llvm-objcopy"
+          chmod +x "$HOST_TOOLS/llvm-objcopy"
           echo "$HOST_TOOLS" >> "$GITHUB_PATH"
           export PATH="$HOST_TOOLS:$PATH"
+          # Fail fast if the MachO options UniXNU needs are unsupported.
+          printf 'int foo=1;\n' > "$RUNNER_TEMP/oc.c"
+          xcrun clang -c "$RUNNER_TEMP/oc.c" -o "$RUNNER_TEMP/oc.o"
+          "$HOST_TOOLS/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc2.o"
+          "$HOST_TOOLS/llvm-objcopy" --redefine-sym=foo=bar "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc3.o"
           # --- bootstrap rustup from upstream: brew's rustup formula drags in llvm + z3 source builds ---
           export RUSTUP_HOME="$HOME/.rustup"
           export CARGO_HOME="$HOME/.cargo"
