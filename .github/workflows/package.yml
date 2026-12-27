@@ -172,7 +172,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/llvm-prebuilt"
           tar -xJf "/tmp/${LLVM_TARBALL}" -C "$RUNNER_TEMP/llvm-prebuilt"
           rm -f "/tmp/${LLVM_TARBALL}"
-          LLVM_PREFIX=$(dirname "$(dirname "$(find "$RUNNER_TEMP/llvm-prebuilt" -type f -path '*/bin/clang' | head -n 1)")")
+          LLVM_CLANG=$(find "$RUNNER_TEMP/llvm-prebuilt" -path '*/bin/clang' | head -n 1)
+          [ -n "$LLVM_CLANG" ] || { echo "prebuilt LLVM: clang not found after extraction"; exit 1; }
+          LLVM_PREFIX=$(dirname "$(dirname "$LLVM_CLANG")")
           for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do
             [ -x "$LLVM_PREFIX/bin/$name" ] || { echo "prebuilt LLVM is missing bin/$name"; exit 1; }
           done
