@@ -169,6 +169,13 @@ jobs:
           done
           LLD_PREFIX="$LLVM_PREFIX"
           BISON_PREFIX=$(brew --prefix bison)
+          # build-native-metal-plugin.py does a host env check for llvm-objcopy on PATH;
+          # put ONLY that tool on PATH (keep the LLVM clang off PATH so XNU builds with Xcode clang).
+          HOST_TOOLS="$RUNNER_TEMP/host-tools"
+          mkdir -p "$HOST_TOOLS"
+          ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$HOST_TOOLS/llvm-objcopy"
+          echo "$HOST_TOOLS" >> "$GITHUB_PATH"
+          export PATH="$HOST_TOOLS:$PATH"
           # --- bootstrap rustup from upstream: brew's rustup formula drags in llvm + z3 source builds ---
           export RUSTUP_HOME="$HOME/.rustup"
           export CARGO_HOME="$HOME/.cargo"
