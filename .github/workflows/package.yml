@@ -58,7 +58,7 @@ concurrency:
 jobs:
   package:
     runs-on: macos-26-intel
-    timeout-minutes: 480
+    timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
@@ -162,9 +162,21 @@ jobs:
 
       - name: tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
+          brew install dtc cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          # --- prebuilt LLVM (official release) instead of compiling LLVM from source ---
+          # Homebrew has no Intel/Tahoe bottle; a source build takes 2-4 hours.
+          LLVM_VERSION="19.1.7"
+          LLVM_TARBALL="LLVM-${LLVM_VERSION}-macOS-X64.tar.xz"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${LLVM_TARBALL}" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${LLVM_TARBALL}"
+          mkdir -p "$RUNNER_TEMP/llvm-prebuilt"
+          tar -xJf "/tmp/${LLVM_TARBALL}" -C "$RUNNER_TEMP/llvm-prebuilt"
+          rm -f "/tmp/${LLVM_TARBALL}"
+          LLVM_PREFIX=$(dirname "$(dirname "$(find "$RUNNER_TEMP/llvm-prebuilt" -type f -path '*/bin/clang' | head -n 1)")")
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do
+            [ -x "$LLVM_PREFIX/bin/$name" ] || { echo "prebuilt LLVM is missing bin/$name"; exit 1; }
+          done
+          LLD_PREFIX="$LLVM_PREFIX"
           BISON_PREFIX=$(brew --prefix bison)
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
