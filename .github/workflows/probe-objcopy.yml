@@ -1,0 +1,23 @@
+name: probe-objcopy
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    steps:
+      - name: check MachO objcopy capabilities
+        run: |
+          set -x
+          sw_vers
+          xcodebuild -version
+          XCODE_OC=$(xcrun --find llvm-objcopy 2>/dev/null || true)
+          echo "XCRUN_OC=$XCODE_OC"
+          find /Applications -name llvm-objcopy -type f 2>/dev/null | head -5
+          printf 'int foo=1;\n' > /tmp/t.c
+          xcrun clang -c /tmp/t.c -o /tmp/t.o
+          file /tmp/t.o
+          if [ -n "$XCODE_OC" ]; then
+            "$XCODE_OC" --version || true
+            "$XCODE_OC" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo /tmp/t.o /tmp/t2.o; echo "REMOVE_GLOBALIZE=$?"
+            "$XCODE_OC" --redefine-sym=foo=bar /tmp/t.o /tmp/t3.o; echo "REDEFINE=$?"
+          fi
