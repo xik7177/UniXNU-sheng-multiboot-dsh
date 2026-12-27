@@ -198,6 +198,17 @@ jobs:
           xcrun clang -c "$RUNNER_TEMP/oc.c" -o "$RUNNER_TEMP/oc.o"
           "$HOST_TOOLS/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc2.o"
           "$HOST_TOOLS/llvm-objcopy" --redefine-sym=foo=bar "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc3.o"
+          # --- core scripts hardcode $(brew --prefix llvm)/bin/llvm-objcopy ---
+          # build-adreno740-accelerator.py resolves llvm = Path(brew --prefix llvm)/bin and calls
+          # that absolute path, bypassing PATH. Expose the LLVM 23 shim at that exact location.
+          BREW_LLVM_PREFIX="$(brew --prefix llvm 2>/dev/null || echo /usr/local/opt/llvm)"
+          BREW_LLVM_BIN="$BREW_LLVM_PREFIX/bin"
+          if [ -L "$BREW_LLVM_PREFIX" ] && [ ! -d "$BREW_LLVM_PREFIX" ]; then sudo rm -f "$BREW_LLVM_PREFIX"; fi
+          sudo mkdir -p "$BREW_LLVM_BIN"
+          sudo ln -sfn "$HOST_TOOLS/llvm-objcopy" "$BREW_LLVM_BIN/llvm-objcopy"
+          echo "brew llvm shim: $BREW_LLVM_BIN/llvm-objcopy"
+          "$BREW_LLVM_BIN/llvm-objcopy" --version
+          "$BREW_LLVM_BIN/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=foo "$RUNNER_TEMP/oc.o" "$RUNNER_TEMP/oc4.o"
           # --- bootstrap rustup from upstream: brew's rustup formula drags in llvm + z3 source builds ---
           export RUSTUP_HOME="$HOME/.rustup"
           export CARGO_HOME="$HOME/.cargo"
