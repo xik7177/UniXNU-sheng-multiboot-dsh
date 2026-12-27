@@ -58,7 +58,7 @@ concurrency:
 jobs:
   package:
     runs-on: macos-26-intel
-    timeout-minutes: 360
+    timeout-minutes: 480
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
