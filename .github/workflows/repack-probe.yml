@@ -1,0 +1,23 @@
+name: repack-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: check TianoCompress availability
+        run: |
+          set -x
+          python3 -m pip install --quiet edk2-basetools || true
+          python3 - <<'EOF'
+          import pathlib
+          try:
+              import edk2basetools
+              p=pathlib.Path(edk2basetools.__file__).parent
+              print('PKG',p)
+              for f in p.rglob('*Tiano*'): print('FOUND',f)
+          except Exception as e: print('NO_PKG',e)
+          EOF
+          find /opt/hostedtoolcache /usr/local/lib -iname '*TianoCompress*' 2>/dev/null | head -20
+          curl -fsSL https://raw.githubusercontent.com/tianocore/edk2/master/BaseTools/Source/C/TianoCompress/TianoCompress.c -o /tmp/TianoCompress.c && echo CURL_OK $(wc -c </tmp/TianoCompress.c) || echo CURL_FAIL
+          head -40 /tmp/TianoCompress.c 2>/dev/null || true
