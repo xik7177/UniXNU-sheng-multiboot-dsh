@@ -177,9 +177,21 @@ def main():
     ap.add_argument('--tiano', default=None)
     ap.add_argument('--out', required=True)
     ap.add_argument('--no-patch', action='store_true', help='rebuild verbatim (self-check)')
+    ap.add_argument('--replace', action='append', default=[],
+                    help='equal-length byte replacement OLD->NEW (repeatable)')
     a = ap.parse_args()
     if not a.no_patch and not a.tiano:
         ap.error('--tiano is required unless --no-patch')
+    if a.replace:
+        REPLACEMENTS.clear()  # explicit --replace replaces the default patch set
+    for spec in a.replace:
+        if '->' not in spec:
+            ap.error('--replace needs OLD->NEW')
+        old, new = spec.split('->', 1)
+        o, n = old.encode(), new.encode()
+        if len(o) != len(n):
+            ap.error(f'--replace must be equal-length: {len(o)} != {len(n)} for {spec!r}')
+        REPLACEMENTS.append((o, n))
     raw = Path(a.boot).read_bytes()
     combined, tree, header, start = unpack_boot(raw)
     rebuild(combined, tree, header, start, a.tiano, a.out,
