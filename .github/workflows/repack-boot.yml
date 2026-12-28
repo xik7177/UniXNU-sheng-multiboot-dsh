@@ -16,7 +16,7 @@ jobs:
           set -e
           git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
           cd /tmp/edk2
-          git sparse-checkout set BaseTools/Source/C
+          git sparse-checkout set BaseTools/Source/C MdePkg/Include
           make -C BaseTools/Source/C -j4
           find /tmp/edk2 -name 'TianoCompress' -type f
       - name: Download package artifact
