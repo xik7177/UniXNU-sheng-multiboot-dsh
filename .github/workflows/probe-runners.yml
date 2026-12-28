@@ -6,11 +6,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        label: [macos-15, macos-latest, macos-26-intel, macos-15-intel]
+        label: [macos-13, macos-14, macos-15, macos-latest, macos-15-intel, macos-26-intel]
     runs-on: ${{ matrix.label }}
     steps:
       - run: |
           echo LABEL=${{ matrix.label }}
           sw_vers
-          xcodebuild -version
-          ls -d /Applications/Xcode*.app
+          ls -d /Applications/Xcode*.app || true
