@@ -19,22 +19,22 @@ jobs:
           git sparse-checkout set BaseTools/Source/C MdePkg/Include
           make -C BaseTools/Source/C -j4 TianoCompress || true
           find /tmp/edk2 -name 'TianoCompress' -type f
-      - name: Download fixed boot artifact
+      - name: Download original package artifact
         uses: actions/download-artifact@v4
         with:
-          name: boot-fixed-dpu0
-          run-id: 52306100842
+          name: images-macos-16k-12gb
+          run-id: 52185525098
           github-token: ${{ github.token }}
-          path: input-fixed
-      - name: Add data-reset to default entry
+          path: input
+      - name: Switch aks-data-identity to daily value
         run: |
           set -e
           TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
           test -n "$TIANO"
           mkdir -p out
-          python3 repack_boot.py --boot input-fixed/boot-12gb-fixed.img --tiano "$TIANO" --out out/boot-12gb-init.img --replace 'fingerprint=1->data-reset=1 '
-          sha256sum out/boot-12gb-init.img
+          python3 repack_boot.py --boot input/boot/boot-12gb.img --tiano "$TIANO" --out out/boot-12gb-aks1.img --replace 'aks-data-identity=2->aks-data-identity=1'
+          sha256sum out/boot-12gb-aks1.img
       - uses: actions/upload-artifact@v4
         with:
-          name: boot-init-datareset
-          path: out/boot-12gb-init.img
+          name: boot-aks1
+          path: out/boot-12gb-aks1.img
