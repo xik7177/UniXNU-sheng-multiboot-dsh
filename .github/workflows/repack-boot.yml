@@ -1,0 +1,42 @@
+name: repack-boot
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  repack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+      - name: Build EDK2 TianoCompress
+        run: |
+          set -e
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
+          cd /tmp/edk2
+          git sparse-checkout set BaseTools/Source/C
+          make -C BaseTools/Source/C -j4
+          find /tmp/edk2 -name 'TianoCompress' -type f
+      - name: Download package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: images-macos-16k-12gb
+          run-id: 52185525098
+          github-token: ${{ github.token }}
+          path: input
+      - name: Repack boot image
+        run: |
+          set -e
+          TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
+          echo "TIANO=$TIANO"
+          test -n "$TIANO"
+          find input -maxdepth 3 -type f | head -20
+          mkdir -p out
+          python3 repack_boot.py --boot input/boot/boot-12gb.img --tiano "$TIANO" --out out/boot-12gb-fixed.img
+          sha256sum out/boot-12gb-fixed.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-fixed-dpu0
+          path: out/boot-12gb-fixed.img
