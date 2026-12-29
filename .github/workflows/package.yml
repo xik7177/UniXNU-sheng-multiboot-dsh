@@ -57,7 +57,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -130,10 +130,6 @@ jobs:
           ref: ${{ steps.refs.outputs.unixnu_ref }}
           path: UniXNU
           submodules: recursive
-      - name: override display kernel args (disable experimental DPU scanout)
-        run: |
-          printf '[build]\nkernel_args = ["dpu-scanout=0", "fb-gpu=0"]\n' > UniXNU/unixnu.local.toml
-          cat UniXNU/unixnu.local.toml
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
