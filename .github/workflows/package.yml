@@ -354,6 +354,11 @@ jobs:
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
 
+      - name: enable macOS akd compat injection
+        working-directory: UniXNU
+        run: |
+          python3 ../device/scripts/patch_akd_inject.py
+          grep -n "kAuthArg" profiles/os/macos-27.3-26C5035r/patches/xnu-12377/owner-compat-inject.patch
       - name: package
         working-directory: device
         env:
