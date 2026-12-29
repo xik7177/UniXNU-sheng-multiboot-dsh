@@ -117,6 +117,13 @@ void chargeHmac(const uint8_t *key, uint32_t keyBytes, const uint8_t *message, u
 const ShengChargeCrypto kChargeCrypto = {chargeRandom, chargeHmac};
 }
 
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+extern "C" void sheng_smartbattery_pack_publish(int percent, int cycles, int design_mah,
+                                                int full_mah, int raw_mah, int voltage_mv,
+                                                int temperature, int max_capacity_percent,
+                                                bool health_good);
+#endif
+
 class ShengBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(ShengBattery)
     IOWorkLoop *loop = nullptr;
@@ -732,6 +739,8 @@ class ShengBattery : public IOPMPowerSource {
         native_battery_stats[10] = (bm.valid >> BmUsbType) & 1u ? bm.value[BmUsbType] : -1;
         native_battery_stats[11] = s.full_mah; native_battery_stats[12] = s.design_mah; native_battery_stats[13] = s.cycles;
         recordRaw();
+        sheng_smartbattery_pack_publish(s.percent, s.cycles, s.design_mah, s.full_mah, s.raw_mah,
+                                        s.voltage_mv, s.temperature, s.max_capacity_percent, s.health_good);
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         // Synchronize IOPMrootDomain::acAdaptorConnected on the very first known reading (even when booting on battery!)
         // and on every confirmed AC edge; otherwise XNU leaves acAdaptorConnected stuck true from boot.
@@ -1054,6 +1063,97 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(ShengBattery, IOPMPowerSource)
+
+// --- macOS 27 battery health compatibility (AppleSmartBatteryPack) -----------
+// powerd's batteryHealth module resolves battery packs by matching the
+// AppleSmartBatteryPack IOService class and reading PackID, Serial /
+// BatterySerialNumber and BatteryData. A bare IOPMPowerSource drives the status
+// bar and pmset but leaves System Settings > Battery stuck on "Loading...".
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+class AppleSmartBatteryPack : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryPack)
+public:
+    bool setupPack() {
+        if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { setProperty("PackID", n); n->release(); }
+        setProperty("BatteryInstalled", kOSBooleanTrue);
+        if (const OSSymbol *ser = OSSymbol::withCString("SHENG-BAT-0001")) {
+            setProperty("Serial", const_cast<OSSymbol *>(ser));
+            setProperty("BatterySerialNumber", const_cast<OSSymbol *>(ser));
+            ser->release();
+        }
+        if (OSNumber *n = OSNumber::withNumber(1000ULL, 32)) { setProperty("DesignCycleCount", n); n->release(); }
+        return true;
+    }
+    void updatePack(int percent, int cycles, int design_mah, int full_mah, int raw_mah,
+                    int voltage_mv, int temperature, int max_capacity_percent, bool health_good) {
+        auto num = [&](const char *key, int64_t value) {
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32)) {
+                setProperty(key, n);
+                n->release();
+            }
+        };
+        num("CurrentCapacity", percent);
+        num("MaxCapacity", 100);
+        num("CycleCount", cycles);
+        num("DesignCycleCount", 1000);
+        num("DesignCycleCount9C", 1000);
+        num("DesignCycleCount70", 1000);
+        num("Voltage", voltage_mv);
+        num("Temperature", temperature);
+        num("PermanentFailureStatus", 0);
+        num("MaximumCapacityPercent", max_capacity_percent);
+        if (design_mah > 0) num("DesignCapacity", design_mah);
+        if (design_mah > 0) num("AppleRawDesignCapacity", design_mah);
+        if (full_mah > 0) num("AppleRawMaxCapacity", full_mah);
+        if (full_mah > 0) num("NominalChargeCapacity", full_mah);
+        if (raw_mah > 0) num("AppleRawCurrentCapacity", raw_mah);
+        num("TimeRemaining", 65535);
+        if (const OSSymbol *cond = OSSymbol::withCString(health_good ? "Good" : "Service Recommended")) {
+            setProperty("Condition", const_cast<OSSymbol *>(cond));
+            setProperty("BatteryHealth", const_cast<OSSymbol *>(cond));
+            cond->release();
+        }
+        if (OSDictionary *bdata = OSDictionary::withCapacity(8)) {
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)design_mah, 32)) { bdata->setObject("DesignCapacity", n); n->release(); }
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)full_mah, 32)) {
+                bdata->setObject("NominalChargeCapacity", n);
+                bdata->setObject("FullChargeCapacity", n);
+                n->release();
+            }
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)cycles, 32)) { bdata->setObject("CycleCount", n); n->release(); }
+            if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { bdata->setObject("PermanentFailureStatus", n); n->release(); }
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)percent, 32)) { bdata->setObject("StateOfCharge", n); n->release(); }
+            setProperty("BatteryData", bdata);
+            bdata->release();
+        }
+    }
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)
+
+static AppleSmartBatteryPack *gShengBatteryPack = nullptr;
+
+extern "C" void sheng_smartbattery_pack_publish(int percent, int cycles, int design_mah,
+                                                int full_mah, int raw_mah, int voltage_mv,
+                                                int temperature, int max_capacity_percent,
+                                                bool health_good) {
+    if (!gShengBatteryPack) {
+        AppleSmartBatteryPack *pack = OSTypeAlloc(AppleSmartBatteryPack);
+        if (!pack || !pack->init() || !pack->attach(IOService::getPlatform()) || !pack->setupPack()) {
+            if (pack) pack->release();
+            return;
+        }
+        gShengBatteryPack = pack;
+        pack->updatePack(percent, cycles, design_mah, full_mah, raw_mah,
+                         voltage_mv, temperature, max_capacity_percent, health_good);
+        pack->registerService();
+        IOLog("sheng battery: published AppleSmartBatteryPack (PackID=0)\n");
+        return;
+    }
+    gShengBatteryPack->updatePack(percent, cycles, design_mah, full_mah, raw_mah,
+                                  voltage_mv, temperature, max_capacity_percent, health_good);
+}
+#endif
+
 
 // Called by BatteryProbe.cpp once this file's classes are registered.
 extern "C" void sheng_battery_start(void) {
