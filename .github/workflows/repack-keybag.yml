@@ -44,16 +44,16 @@ jobs:
           import repack_boot as rb
           tiano = sys.argv[1]
           src = glob.glob("input/*.img")[0]
-          out = "out/boot-12gb-user-notfound0.img"
+          out = "out/boot-12gb-user-notfound0-eq.img"
           raw = Path(src).read_bytes()
           combined, tree, header, start = rb.unpack_boot(raw)
           rb.REPLACEMENTS.clear()
-          rb.REPLACEMENTS.append((b"aks-sls=3", b"aks-sls=3 aks-user-notfound=0"))
+          rb.REPLACEMENTS.append((b"offline-legacy-pm=1", b"aks-user-notfound=0"))
           rb.rebuild(combined, tree, header, start, tiano, out, patch=True, orig_len=len(raw))
           PY
           ls -l out/
-          sha256sum out/boot-12gb-user-notfound0.img
+          sha256sum out/boot-12gb-user-notfound0-eq.img
       - uses: actions/upload-artifact@v4
         with:
-          name: boot-user-notfound0
-          path: out/boot-12gb-user-notfound0.img
+          name: boot-user-notfound0-eq
+          path: out/boot-12gb-user-notfound0-eq.img
