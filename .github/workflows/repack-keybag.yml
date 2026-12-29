@@ -1,0 +1,59 @@
+name: repack-keybag
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Run id holding the boot-battery-aks1 artifact"
+        required: true
+        default: "52566460426"
+permissions:
+  actions: read
+  contents: read
+jobs:
+  repack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dsh-dual-oclike
+      - name: Build EDK2 TianoCompress
+        run: |
+          set -e
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tianocore/edk2 /tmp/edk2
+          cd /tmp/edk2
+          git sparse-checkout set BaseTools/Source/C MdePkg/Include
+          make -C BaseTools/Source/C -j4 TianoCompress || true
+          find /tmp/edk2 -name 'TianoCompress' -type f
+      - name: Download boot-battery-aks1
+        uses: actions/download-artifact@v4
+        with:
+          name: boot-battery-aks1
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: input
+      - name: Repack aks-user-notfound=0
+        run: |
+          set -e
+          TIANO=$(find /tmp/edk2 -name 'TianoCompress' -type f | head -1)
+          test -n "$TIANO"
+          mkdir -p out
+          python3 - "$TIANO" <<'PY'
+          import sys, glob
+          from pathlib import Path
+          sys.path.insert(0, ".")
+          import repack_boot as rb
+          tiano = sys.argv[1]
+          src = glob.glob("input/*.img")[0]
+          out = "out/boot-12gb-user-notfound0.img"
+          raw = Path(src).read_bytes()
+          combined, tree, header, start = rb.unpack_boot(raw)
+          rb.REPLACEMENTS.clear()
+          rb.REPLACEMENTS.append((b"aks-sls=3", b"aks-sls=3 aks-user-notfound=0"))
+          rb.rebuild(combined, tree, header, start, tiano, out, patch=True, orig_len=len(raw))
+          PY
+          ls -l out/
+          sha256sum out/boot-12gb-user-notfound0.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-user-notfound0
+          path: out/boot-12gb-user-notfound0.img
