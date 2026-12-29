@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Owner runtime compatibility dylib for Apple's signed akd on macOS boards
+// without Apple SEP hardware.
+//
+// Problem:
+//   On SM8550 there is no Apple Secure Enclave. akd's BAA signing path calls
+//   CryptoTokenKit SEPClientObject:createKey with tag "sepk:*", which fails with
+//   CryptoTokenKit Code=-3 / SecKeyCreateRandomKey_ios -26275. akd then attaches
+//   x-apple-baa-error to its Anisette headers; Apple's SRP endpoint refuses to
+//   issue a protocol key ("selected protocol key missing", AppleIDAuthSupport
+//   Code=2) and the UI shows "Verification failed / unknown error".
+//
+// Fix:
+//   Force -[… shouldAddBAAV1HeadersWithCompletion:] to report NO, using the
+//   existing "DeviceIdentity is not supported. No BAA V1 headers." native path
+//   (the same path taken by real non-T2 Intel Macs). No BAA signing is attempted
+//   and no x-apple-baa-* error headers are emitted, while all X-Apple-I-MD* /
+//   X-Apple-I-SDID Anisette headers stay intact.
+//
+// Safety:
+//   - Only active inside akd (or when UNIXNU_AKD_BAA_COMPAT_FORCE=1).
+//   - Kill switch: UNIXNU_AKD_BAA_COMPAT=0 restores the original implementation.
+//   - The completion block ABI is read from method_getTypeEncoding() at swizzle
+//     time so both v24@0:8@?<v@?B>16 and v24@0:8@?<v@?B@"NSError">16 are safe.
+//   - Bootstrapped from +load (no __mod_init_func, matching -Wl,-no_inits).
+
+#import <Foundation/Foundation.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+#import <os/log.h>
+
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+namespace {
+
+os_log_t compatLog(void) {
+    static os_log_t log = os_log_create("org.unixnu", "akd-baa-compat");
+    return log;
+}
+
+static atomic_bool g_installed{false};
+static atomic_bool g_disabled{false};
+static atomic_uint g_suppressed{0};
+static bool g_completionHasError = false;
+static IMP g_originalImp = nullptr;
+
+bool isAkdProcess(void) {
+    const char *force = getenv("UNIXNU_AKD_BAA_COMPAT_FORCE");
+    if (force && strcmp(force, "1") == 0) {
+        return true;
+    }
+    char path[1024];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) != 0) {
+        return false;
+    }
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    return strcmp(base, "akd") == 0;
+}
+
+void swizzled_shouldAddBAAV1HeadersWithCompletion(id self, SEL _cmd, id completion) {
+    bool disabled = atomic_load_explicit(&g_disabled, memory_order_relaxed);
+    if (disabled || !g_originalImp) {
+        ((void (*)(id, SEL, id))g_originalImp)(self, _cmd, completion);
+        return;
+    }
+    atomic_fetch_add_explicit(&g_suppressed, 1, memory_order_relaxed);
+    if (!completion || completion == [NSNull null]) {
+        return;
+    }
+    if (g_completionHasError) {
+        void (^cb)(BOOL, NSError *) = (__bridge void (^)(BOOL, NSError *))completion;
+        cb(NO, nil);
+    } else {
+        void (^cb)(BOOL) = (__bridge void (^)(BOOL))completion;
+        cb(NO);
+    }
+}
+
+bool installAkdBaCompatHooks(void) {
+    if (atomic_load_explicit(&g_installed, memory_order_acquire)) {
+        return true;
+    }
+    SEL sel = sel_registerName("shouldAddBAAV1HeadersWithCompletion:");
+    int classCount = objc_getClassList(nullptr, 0);
+    if (classCount <= 0) {
+        return false;
+    }
+    Class *classes = static_cast<Class *>(calloc(static_cast<size_t>(classCount), sizeof(Class)));
+    if (!classes) {
+        return false;
+    }
+    classCount = objc_getClassList(classes, classCount);
+
+    bool found = false;
+    for (int i = 0; i < classCount && !found; ++i) {
+        unsigned int methodCount = 0;
+        Method *methods = class_copyMethodList(classes[i], &methodCount);
+        if (!methods) {
+            continue;
+        }
+        for (unsigned int j = 0; j < methodCount; ++j) {
+            Method m = methods[j];
+            if (!sel_isEqual(method_getName(m), sel)) {
+                continue;
+            }
+            const char *types = method_getTypeEncoding(m);
+            g_completionHasError = (types && strstr(types, "@?<v@?B@\"NSError\">") != nullptr);
+            IMP prev = method_setImplementation(m, reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion));
+            if (prev && prev != reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion)) {
+                g_originalImp = prev;
+                found = true;
+                os_log_info(compatLog(),
+                            "installed BAA V1 header suppression on %s (completion_has_error=%d, types=%{public}s)",
+                            class_getName(classes[i]), g_completionHasError ? 1 : 0,
+                            types ? types : "(null)");
+            }
+            break;
+        }
+        free(methods);
+    }
+    free(classes);
+
+    if (found) {
+        atomic_store_explicit(&g_installed, true, memory_order_release);
+    } else {
+        os_log_error(compatLog(), "shouldAddBAAV1HeadersWithCompletion: not found in akd class list");
+    }
+    return found;
+}
+
+void unixnu_akd_baa_compat_entry(void) {
+    const char *keepEnv = getenv("UNIXNU_AKD_BAA_COMPAT_KEEP_ENV");
+    if (!keepEnv || strcmp(keepEnv, "1") != 0) {
+        unsetenv("DYLD_INSERT_LIBRARIES");
+    }
+    const char *disabled = getenv("UNIXNU_AKD_BAA_COMPAT");
+    if (disabled && strcmp(disabled, "0") == 0) {
+        atomic_store_explicit(&g_disabled, true, memory_order_relaxed);
+        return;
+    }
+    if (!isAkdProcess()) {
+        return;
+    }
+    installAkdBaCompatHooks();
+}
+
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) int unixnu_akd_baa_compat_install_for_testing(void) {
+    return installAkdBaCompatHooks() ? 1 : 0;
+}
+
+extern "C" __attribute__((visibility("default"))) uint32_t unixnu_akd_baa_compat_suppressed_count_for_testing(void) {
+    return atomic_load_explicit(&g_suppressed, memory_order_relaxed);
+}
+
+@interface UniXNUAkdBaCompatBootstrap : NSObject
+@end
+
+@implementation UniXNUAkdBaCompatBootstrap
++ (void)load {
+    unixnu_akd_baa_compat_entry();
+}
+@end
