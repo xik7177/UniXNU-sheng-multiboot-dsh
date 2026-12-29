@@ -1065,23 +1065,34 @@ public:
 OSDefineMetaClassAndStructors(ShengBattery, IOPMPowerSource)
 
 // --- macOS 27 battery health compatibility (AppleSmartBatteryPack) -----------
-// powerd's batteryHealth module resolves battery packs by matching the
-// AppleSmartBatteryPack IOService class and reading PackID, Serial /
-// BatterySerialNumber and BatteryData. A bare IOPMPowerSource drives the status
-// bar and pmset but leaves System Settings > Battery stuck on "Loading...".
+// powerd's batteryHealth module resolves battery packs by IOServiceMatching(
+// "AppleSmartBatteryPack"), then reads registry property "ID" (CFNumber) from
+// each match and compares it with the pack index. Once found it unpacks the
+// "BatteryData" dictionary (Serial, RemainingCapacity, MaxCapacity,
+// DesignCapacity, Voltage, AverageCurrent, CycleCount, NominalChargeCapacity,
+// FullyCharged, StateOfCharge, DesignCycleCount70/9C, ...). A bare
+// IOPMPowerSource leaves System Settings > Battery stuck on "Loading...".
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 class AppleSmartBatteryPack : public IOService {
     OSDeclareDefaultStructors(AppleSmartBatteryPack)
 public:
     bool setupPack() {
-        if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { setProperty("PackID", n); n->release(); }
+        auto num = [&](const char *key, int64_t value) {
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32)) {
+                setProperty(key, n);
+                n->release();
+            }
+        };
+        num("ID", 0);          // powerd pack lookup key
+        num("PackID", 0);      // legacy / other consumers
+        num("BankCount", 0);   // no AppleSmartBatteryBank children published
         setProperty("BatteryInstalled", kOSBooleanTrue);
         if (const OSSymbol *ser = OSSymbol::withCString("SHENG-BAT-0001")) {
             setProperty("Serial", const_cast<OSSymbol *>(ser));
             setProperty("BatterySerialNumber", const_cast<OSSymbol *>(ser));
             ser->release();
         }
-        if (OSNumber *n = OSNumber::withNumber(1000ULL, 32)) { setProperty("DesignCycleCount", n); n->release(); }
+        num("DesignCycleCount", 1000);
         return true;
     }
     void updatePack(int percent, int cycles, int design_mah, int full_mah, int raw_mah,
@@ -1092,6 +1103,11 @@ public:
                 n->release();
             }
         };
+        int64_t max_mah = full_mah > 0 ? full_mah : design_mah;
+        int64_t remain_mah = raw_mah > 0 ? raw_mah
+                            : (full_mah > 0 ? (int64_t)full_mah * percent / 100 : percent);
+        int fully_charged = percent >= 100 ? 1 : 0;
+
         num("CurrentCapacity", percent);
         num("MaxCapacity", 100);
         num("CycleCount", cycles);
@@ -1113,16 +1129,33 @@ public:
             setProperty("BatteryHealth", const_cast<OSSymbol *>(cond));
             cond->release();
         }
-        if (OSDictionary *bdata = OSDictionary::withCapacity(8)) {
-            if (OSNumber *n = OSNumber::withNumber((unsigned long long)design_mah, 32)) { bdata->setObject("DesignCapacity", n); n->release(); }
-            if (OSNumber *n = OSNumber::withNumber((unsigned long long)full_mah, 32)) {
-                bdata->setObject("NominalChargeCapacity", n);
-                bdata->setObject("FullChargeCapacity", n);
-                n->release();
+        if (OSDictionary *bdata = OSDictionary::withCapacity(20)) {
+            auto bnum = [&](const char *key, int64_t value) {
+                if (OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32)) {
+                    bdata->setObject(key, n);
+                    n->release();
+                }
+            };
+            if (const OSSymbol *ser = OSSymbol::withCString("SHENG-BAT-0001")) {
+                bdata->setObject("Serial", const_cast<OSSymbol *>(ser));
+                ser->release();
             }
-            if (OSNumber *n = OSNumber::withNumber((unsigned long long)cycles, 32)) { bdata->setObject("CycleCount", n); n->release(); }
-            if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { bdata->setObject("PermanentFailureStatus", n); n->release(); }
-            if (OSNumber *n = OSNumber::withNumber((unsigned long long)percent, 32)) { bdata->setObject("StateOfCharge", n); n->release(); }
+            bnum("RemainingCapacity", remain_mah);
+            bnum("MaxCapacity", max_mah);
+            bnum("DesignCapacity", design_mah);
+            bnum("NominalChargeCapacity", full_mah);
+            bnum("FullChargeCapacity", full_mah);
+            bnum("Voltage", voltage_mv);
+            bnum("AverageCurrent", 0);
+            bnum("CycleCount", cycles);
+            bnum("StateOfCharge", percent);
+            bnum("FullyCharged", fully_charged);
+            bnum("DesignCycleCount70", 1000);
+            bnum("DesignCycleCount9C", 1000);
+            bnum("BatteryCellDisconnectCount", 0);
+            bnum("WeightedRa", 0);
+            bnum("Qmax", max_mah);
+            bnum("PermanentFailureStatus", 0);
             setProperty("BatteryData", bdata);
             bdata->release();
         }
@@ -1146,13 +1179,15 @@ extern "C" void sheng_smartbattery_pack_publish(int percent, int cycles, int des
         pack->updatePack(percent, cycles, design_mah, full_mah, raw_mah,
                          voltage_mv, temperature, max_capacity_percent, health_good);
         pack->registerService();
-        IOLog("sheng battery: published AppleSmartBatteryPack (PackID=0)\n");
+        IOLog("sheng battery: published AppleSmartBatteryPack (ID=0)\n");
         return;
     }
     gShengBatteryPack->updatePack(percent, cycles, design_mah, full_mah, raw_mah,
                                   voltage_mv, temperature, max_capacity_percent, health_good);
 }
+
 #endif
+
 
 
 // Called by BatteryProbe.cpp once this file's classes are registered.
