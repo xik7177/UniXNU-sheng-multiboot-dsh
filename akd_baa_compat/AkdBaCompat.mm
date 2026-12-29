@@ -29,9 +29,9 @@
 #import <objc/runtime.h>
 #import <os/log.h>
 
+#include <atomic>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
-#include <stdatomic.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -45,11 +45,20 @@ os_log_t compatLog(void) {
     return log;
 }
 
-static atomic_bool g_installed{false};
-static atomic_bool g_disabled{false};
-static atomic_uint g_suppressed{0};
+static std::atomic<bool> g_installed{false};
+static std::atomic<bool> g_disabled{false};
+static std::atomic<unsigned int> g_suppressed{0};
 static bool g_completionHasError = false;
 static IMP g_originalImp = nullptr;
+
+// Invoke the completion block through its ABI layout instead of an ARC
+// __bridge cast to a block pointer (clang rejects id -> block __bridge).
+struct AkdBaBlockLayout {
+    void *isa;
+    int32_t flags;
+    int32_t reserved;
+    void (*invoke)(void *, ...);
+};
 
 bool isAkdProcess(void) {
     const char *force = getenv("UNIXNU_AKD_BAA_COMPAT_FORCE");
@@ -67,26 +76,30 @@ bool isAkdProcess(void) {
 }
 
 void swizzled_shouldAddBAAV1HeadersWithCompletion(id self, SEL _cmd, id completion) {
-    bool disabled = atomic_load_explicit(&g_disabled, memory_order_relaxed);
+    bool disabled = g_disabled.load(std::memory_order_relaxed);
     if (disabled || !g_originalImp) {
         ((void (*)(id, SEL, id))g_originalImp)(self, _cmd, completion);
         return;
     }
-    atomic_fetch_add_explicit(&g_suppressed, 1, memory_order_relaxed);
+    g_suppressed.fetch_add(1, std::memory_order_relaxed);
     if (!completion || completion == [NSNull null]) {
         return;
     }
+    auto *blk = static_cast<struct AkdBaBlockLayout *>((__bridge void *)completion);
+    if (!blk->invoke) {
+        return;
+    }
     if (g_completionHasError) {
-        void (^cb)(BOOL, NSError *) = (__bridge void (^)(BOOL, NSError *))completion;
-        cb(NO, nil);
+        auto invoke = reinterpret_cast<void (*)(void *, BOOL, NSError *)>(blk->invoke);
+        invoke(blk, NO, nil);
     } else {
-        void (^cb)(BOOL) = (__bridge void (^)(BOOL))completion;
-        cb(NO);
+        auto invoke = reinterpret_cast<void (*)(void *, BOOL)>(blk->invoke);
+        invoke(blk, NO);
     }
 }
 
 bool installAkdBaCompatHooks(void) {
-    if (atomic_load_explicit(&g_installed, memory_order_acquire)) {
+    if (g_installed.load(std::memory_order_acquire)) {
         return true;
     }
     SEL sel = sel_registerName("shouldAddBAAV1HeadersWithCompletion:");
@@ -130,7 +143,7 @@ bool installAkdBaCompatHooks(void) {
     free(classes);
 
     if (found) {
-        atomic_store_explicit(&g_installed, true, memory_order_release);
+        g_installed.store(true, std::memory_order_release);
     } else {
         os_log_error(compatLog(), "shouldAddBAAV1HeadersWithCompletion: not found in akd class list");
     }
@@ -144,7 +157,7 @@ void unixnu_akd_baa_compat_entry(void) {
     }
     const char *disabled = getenv("UNIXNU_AKD_BAA_COMPAT");
     if (disabled && strcmp(disabled, "0") == 0) {
-        atomic_store_explicit(&g_disabled, true, memory_order_relaxed);
+        g_disabled.store(true, std::memory_order_relaxed);
         return;
     }
     if (!isAkdProcess()) {
@@ -160,7 +173,7 @@ extern "C" __attribute__((visibility("default"))) int unixnu_akd_baa_compat_inst
 }
 
 extern "C" __attribute__((visibility("default"))) uint32_t unixnu_akd_baa_compat_suppressed_count_for_testing(void) {
-    return atomic_load_explicit(&g_suppressed, memory_order_relaxed);
+    return g_suppressed.load(std::memory_order_relaxed);
 }
 
 @interface UniXNUAkdBaCompatBootstrap : NSObject
