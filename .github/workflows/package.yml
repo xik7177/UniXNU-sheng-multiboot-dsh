@@ -284,6 +284,15 @@ jobs:
           done
           [ "$ok" = 1 ]
 
+      - name: patch core for akd BAA compat
+        working-directory: UniXNU
+        run: |
+          set -e
+          mv ../device/akd_baa_compat device/akd-baa-compat
+          python3 device/akd-baa-compat/patch_core_akd_baa.py
+          grep -n "kAkdArg" profiles/os/macos-27.3-26C5035r/patches/xnu-12377/owner-compat-inject.patch
+          grep -n "akd-baa-compat/build.py" scripts/build-boot-runtime.py
+
       - name: platform seed
         id: seed-key
         env:
