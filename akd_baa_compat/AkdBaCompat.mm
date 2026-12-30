@@ -11,7 +11,7 @@
 //   Code=2) and the UI shows "Verification failed / unknown error".
 //
 // Fix:
-//   Force -[… shouldAddBAAV1HeadersWithCompletion:] to report NO, using the
+//   Force -[… _shouldAddBAAV1HeadersWithCompletion:] to report NO, using the
 //   existing "DeviceIdentity is not supported. No BAA V1 headers." native path
 //   (the same path taken by real non-T2 Intel Macs). No BAA signing is attempted
 //   and no x-apple-baa-* error headers are emitted, while all X-Apple-I-MD* /
@@ -102,7 +102,14 @@ bool installAkdBaCompatHooks(void) {
     if (g_installed.load(std::memory_order_acquire)) {
         return true;
     }
-    SEL sel = sel_registerName("shouldAddBAAV1HeadersWithCompletion:");
+    // macOS 27.3 akd exposes this as the underscore-prefixed private selector
+    // _shouldAddBAAV1HeadersWithCompletion:. Accept both spellings.
+    static const char *kCandidateSelectors[] = {
+        "_shouldAddBAAV1HeadersWithCompletion:",
+        "shouldAddBAAV1HeadersWithCompletion:",
+    };
+    SEL sels[2] = { sel_registerName(kCandidateSelectors[0]),
+                    sel_registerName(kCandidateSelectors[1]) };
     int classCount = objc_getClassList(nullptr, 0);
     if (classCount <= 0) {
         return false;
@@ -134,9 +141,11 @@ bool installAkdBaCompatHooks(void) {
             }
             for (unsigned int j = 0; j < methodCount; ++j) {
                 Method m = methods[j];
-                if (!sel_isEqual(method_getName(m), sel)) {
+                SEL methodSel = method_getName(m);
+                if (!sel_isEqual(methodSel, sels[0]) && !sel_isEqual(methodSel, sels[1])) {
                     continue;
                 }
+                const char *matchedName = sel_getName(methodSel);
                 const char *types = method_getTypeEncoding(m);
                 g_completionHasError = (types && strstr(types, "@?<v@?B@\"NSError\">") != nullptr);
                 IMP prev = method_setImplementation(m, reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion));
@@ -144,8 +153,9 @@ bool installAkdBaCompatHooks(void) {
                     g_originalImp = prev;
                     found = true;
                     os_log_info(compatLog(),
-                                "installed BAA V1 header suppression on %s (%s, completion_has_error=%d, types=%{public}s)",
+                                "installed BAA V1 header suppression on %s (%s, selector=%{public}s, completion_has_error=%d, types=%{public}s)",
                                 class_getName(classes[i]), o == 1 ? "class" : "instance",
+                                matchedName ? matchedName : "(null)",
                                 g_completionHasError ? 1 : 0, types ? types : "(null)");
                 }
                 break;
@@ -158,8 +168,8 @@ bool installAkdBaCompatHooks(void) {
     if (found) {
         g_installed.store(true, std::memory_order_release);
     } else {
-        os_log_error(compatLog(), "shouldAddBAAV1HeadersWithCompletion: not found in akd class/metaclass list (metaclasses=%d)",
-                     scannedMetaclasses);
+        os_log_error(compatLog(), "_shouldAddBAAV1HeadersWithCompletion: not found in akd class/metaclass list (metaclasses=%d, classes=%lu)",
+                     scannedMetaclasses, (unsigned long)objc_getClassList(nullptr, 0));
     }
     return found;
 }
