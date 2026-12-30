@@ -124,8 +124,8 @@ extern "C" void sheng_smartbattery_pack_publish(int percent, int cycles, int des
                                                 bool health_good);
 #endif
 
-class ShengBattery : public IOPMPowerSource {
-    OSDeclareDefaultStructors(ShengBattery)
+class AppleSmartBattery : public IOPMPowerSource {
+    OSDeclareDefaultStructors(AppleSmartBattery)
     IOWorkLoop *loop = nullptr;
     IOTimerEventSource *request = nullptr, *refresh = nullptr;
     IOInterruptEventSource *inbox = nullptr;
@@ -176,7 +176,7 @@ class ShengBattery : public IOPMPowerSource {
     volatile uint32_t wakePending = 0, sleepPending = 0;
 
     static IOReturn sleepWake(void *target, void *, natural_t message, IOService *, void *, vm_size_t) {
-        ShengBattery *self = static_cast<ShengBattery *>(target);
+        AppleSmartBattery *self = static_cast<AppleSmartBattery *>(target);
         if (!self || !self->inbox) return kIOReturnSuccess;
         if (message == kIOMessageSystemWillSleep) {
             __atomic_store_n(&self->sleepPending, 1u, __ATOMIC_RELEASE);
@@ -189,7 +189,7 @@ class ShengBattery : public IOPMPowerSource {
     }
     void ensureSleepInterest() {
         if (!sleepNotifier && IOService::getPMRootDomain())
-            sleepNotifier = registerSleepWakeInterest(&ShengBattery::sleepWake, this, nullptr);
+            sleepNotifier = registerSleepWakeInterest(&AppleSmartBattery::sleepWake, this, nullptr);
     }
 #endif
 
@@ -218,7 +218,7 @@ class ShengBattery : public IOPMPowerSource {
         if (qcom_ucsi_polling && qcom_ucsi_polling()) ucsiTimer->setTimeoutMS(20);
     }
     static void ucsiTick(OSObject *owner, IOTimerEventSource *) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (self && self->wasUp && self->ucsiPending) {
             self->ucsiPending = false;
             if (qcom_ucsi_start) self->ucsiSend(qcom_ucsi_start(self->ucsiOut));
@@ -227,7 +227,7 @@ class ShengBattery : public IOPMPowerSource {
         if (self && self->wasUp && qcom_ucsi_tick) self->ucsiSend(qcom_ucsi_tick(self->ucsiOut));
     }
     static void panAction(OSObject *owner, IOTimerEventSource *sender) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (!self || !self->wasUp || !self->channel || !sheng_dp_altmode_start) return;
         if (self->panAttempts > 0 && sheng_dp_altmode_is_acked && sheng_dp_altmode_is_acked()) {
             self->panAcked = true;
@@ -247,14 +247,14 @@ class ShengBattery : public IOPMPowerSource {
     }
 
     static void dspState(void *context, int up) {
-        ShengBattery *self = static_cast<ShengBattery *>(context);
+        AppleSmartBattery *self = static_cast<AppleSmartBattery *>(context);
         if (!up) __atomic_store_n(&self->channelLost, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&self->channelUp, up ? 1u : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&self->channelChanged, 1u, __ATOMIC_RELEASE);
         self->inbox->interruptOccurred(nullptr, nullptr, 0);
     }
     static void dspReceive(void *context, const uint8_t *data, uint32_t length) {
-        ShengBattery *self = static_cast<ShengBattery *>(context);
+        AppleSmartBattery *self = static_cast<AppleSmartBattery *>(context);
         IOSimpleLockLock(self->ringLock);
         if (self->ringCount < kRing && length <= kMessage) {
             auto &slot = self->ring[(self->ringHead + self->ringCount) % kRing];
@@ -275,7 +275,7 @@ class ShengBattery : public IOPMPowerSource {
     }
 
     static void acDebounceAction(OSObject *owner, IOTimerEventSource *) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (!self) return;
         self->acDebounceArmed = false;
         if (self->wasUp && self->acDebounce.drop_pending) {
@@ -472,7 +472,7 @@ class ShengBattery : public IOPMPowerSource {
     }
 
     static void chargeThermalAction(OSObject *owner, IOTimerEventSource *sender) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (!self) return;
         self->chargeThermalArmed = false;
         if (!self->wasUp || !self->chargeThermalEnabled || self->systemSleeping || self->lastExternal != 1)
@@ -733,6 +733,44 @@ class ShengBattery : public IOPMPowerSource {
                 adapter->release();
             }
         }
+        if (!acPendingDrop) {
+            // Power telemetry as AppleSmartBattery exposes it (mV, mA, mW); ErhaiStatus reads
+            // PowerTelemetryData for the live input/battery/system wattage and AvgTimeTo* for the estimates.
+            if (OSDictionary *telemetry = OSDictionary::withCapacity(5)) {
+                const auto putT = [&](const char *k, int64_t v) {
+                    OSNumber *n = OSNumber::withNumber((unsigned long long)v, 64);
+                    if (n) {telemetry->setObject(k, n); n->release();}
+                };
+                const int64_t vin = (s.external && s.adapter_mv > 0) ? s.adapter_mv : s.voltage_mv;
+                const int64_t iin = (s.external && s.adapter_ma > 0) ? s.adapter_ma : 0;
+                int64_t pin = 0;
+                if (s.external) {
+                    pin = (s.adapter_mv > 0 && s.adapter_ma > 0)
+                              ? (int64_t)s.adapter_mv * s.adapter_ma / 1000
+                              : (int64_t)s.adapter_watts * 1000;
+                }
+                const int64_t pbatt = (int64_t)s.voltage_mv * s.current_ma / 1000;  // + charging, - discharging
+                int64_t load = s.external ? (pin > 0 ? pin - pbatt : (pbatt < 0 ? -pbatt : 0))
+                                          : (pbatt < 0 ? -pbatt : 0);
+                if (load < 0) load = 0;
+                putT("SystemVoltageIn", vin);
+                putT("SystemCurrentIn", iin);
+                putT("SystemPowerIn", pin);
+                putT("BatteryPower", pbatt);
+                putT("SystemLoad", load);
+                const OSSymbol *tkey = OSSymbol::withCString("PowerTelemetryData");
+                if (tkey) setPSProperty(tkey, telemetry);
+                OSSafeReleaseNULL(tkey);
+                telemetry->release();
+            }
+            if (s.status_known && s.charging && s.time_to_full_min > 0 && s.time_to_full_min < 65535) {
+                number("AvgTimeToFull", s.time_to_full_min);
+                number("AvgTimeToEmpty", 65535);
+            } else if (s.status_known && !s.charging && s.time_to_empty_min > 0 && s.time_to_empty_min < 65535) {
+                number("AvgTimeToFull", 65535);
+                number("AvgTimeToEmpty", s.time_to_empty_min);
+            }
+        }
         native_battery_stats[1] = s.percent; native_battery_stats[2] = s.voltage_mv; native_battery_stats[3] = s.current_ma;
         native_battery_stats[4] = s.temperature;
         native_battery_stats[5] = s.present | s.external << 1 | s.charging << 2 | s.fully_charged << 3 | bm.enabled << 4;
@@ -824,7 +862,7 @@ class ShengBattery : public IOPMPowerSource {
     }
 
     static void inboxAction(OSObject *owner, IOInterruptEventSource *, int) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (!self || !self->channel) return;
         if (__atomic_exchange_n(&self->channelChanged, 0u, __ATOMIC_ACQ_REL)) {
             const bool up = __atomic_load_n(&self->channelUp, __ATOMIC_ACQUIRE) != 0;
@@ -986,7 +1024,7 @@ class ShengBattery : public IOPMPowerSource {
         }
     }
     static void requestAction(OSObject *owner, IOTimerEventSource *) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (!self || !self->wasUp) return;
         if (self->auth.pending) {
             sheng_charge_auth_timeout(&self->auth, chargeNowMs()); self->handle(BmAnswer); return;
@@ -996,7 +1034,7 @@ class ShengBattery : public IOPMPowerSource {
         self->handle(self->bm.cycles_done != before ? BmCycleDone : BmAnswer);
     }
     static void refreshAction(OSObject *owner, IOTimerEventSource *sender) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (!self || !self->wasUp) return;
         self->syncChargeLimit();
         sheng_battmgr_refresh(&self->bm, ++self->refreshes % kSlowEvery == 0);
@@ -1004,7 +1042,7 @@ class ShengBattery : public IOPMPowerSource {
         sender->setTimeoutMS(self->refreshIntervalMs());
     }
     static void authAction(OSObject *owner, IOTimerEventSource *) {
-        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (self && self->wasUp) self->handle(BmAnswer);
     }
 
@@ -1032,14 +1070,14 @@ public:
         if (PE_parse_boot_argn("ucsi-delay", &delay, sizeof delay)) ucsiDelayMs = delay > 600 ? 600000u : delay * 1000u;
         loop = IOWorkLoop::workLoop();
         ringLock = IOSimpleLockAlloc();
-        inbox = IOInterruptEventSource::interruptEventSource(this, &ShengBattery::inboxAction);
-        request = IOTimerEventSource::timerEventSource(this, &ShengBattery::requestAction);
-        refresh = IOTimerEventSource::timerEventSource(this, &ShengBattery::refreshAction);
-        ucsiTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::ucsiTick);
-        panTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::panAction);
-        authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
-        acDebounceTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::acDebounceAction);
-        chargeThermalTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::chargeThermalAction);
+        inbox = IOInterruptEventSource::interruptEventSource(this, &AppleSmartBattery::inboxAction);
+        request = IOTimerEventSource::timerEventSource(this, &AppleSmartBattery::requestAction);
+        refresh = IOTimerEventSource::timerEventSource(this, &AppleSmartBattery::refreshAction);
+        ucsiTimer = IOTimerEventSource::timerEventSource(this, &AppleSmartBattery::ucsiTick);
+        panTimer = IOTimerEventSource::timerEventSource(this, &AppleSmartBattery::panAction);
+        authTimer = IOTimerEventSource::timerEventSource(this, &AppleSmartBattery::authAction);
+        acDebounceTimer = IOTimerEventSource::timerEventSource(this, &AppleSmartBattery::acDebounceAction);
+        chargeThermalTimer = IOTimerEventSource::timerEventSource(this, &AppleSmartBattery::chargeThermalAction);
         if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !panTimer || !authTimer ||
             !acDebounceTimer || !chargeThermalTimer ||
             loop->addEventSource(inbox) != kIOReturnSuccess ||
@@ -1050,7 +1088,7 @@ public:
             loop->addEventSource(chargeThermalTimer) != kIOReturnSuccess)
             return false;
         native_battery_stats[0] = 1;
-        const ShengAdspClient client = {&ShengBattery::dspState, &ShengBattery::dspReceive};
+        const ShengAdspClient client = {&AppleSmartBattery::dspState, &AppleSmartBattery::dspReceive};
         channel = sheng_adsp_channel ? sheng_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, this) : nullptr;
         if (!channel) return false;
         native_battery_stats[0] = 2;
@@ -1062,7 +1100,7 @@ public:
         return true;
     }
 };
-OSDefineMetaClassAndStructors(ShengBattery, IOPMPowerSource)
+OSDefineMetaClassAndStructors(AppleSmartBattery, IOPMPowerSource)
 
 // --- macOS 27 battery health compatibility (AppleSmartBatteryPack) -----------
 // powerd's batteryHealth module resolves battery packs by IOServiceMatching(
@@ -1192,7 +1230,7 @@ extern "C" void sheng_smartbattery_pack_publish(int percent, int cycles, int des
 
 // Called by BatteryProbe.cpp once this file's classes are registered.
 extern "C" void sheng_battery_start(void) {
-    ShengBattery *battery = OSTypeAlloc(ShengBattery);
+    AppleSmartBattery *battery = OSTypeAlloc(AppleSmartBattery);
     if (!battery || !battery->init() || !battery->attach(IOService::getPlatform())) {
         if (battery) battery->release();
         native_battery_stats[0] = -1;
