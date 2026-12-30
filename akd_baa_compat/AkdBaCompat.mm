@@ -114,38 +114,52 @@ bool installAkdBaCompatHooks(void) {
     classCount = objc_getClassList(classes, classCount);
 
     bool found = false;
+    int scannedMetaclasses = 0;
     for (int i = 0; i < classCount && !found; ++i) {
-        unsigned int methodCount = 0;
-        Method *methods = class_copyMethodList(classes[i], &methodCount);
-        if (!methods) {
-            continue;
-        }
-        for (unsigned int j = 0; j < methodCount; ++j) {
-            Method m = methods[j];
-            if (!sel_isEqual(method_getName(m), sel)) {
+        // _shouldAddBAAV1HeadersWithCompletion: is a class method (metaclass),
+        // so scanning only class_copyMethodList(classes[i]) never finds it.
+        Class owners[2] = { classes[i], object_getClass(classes[i]) };
+        for (int o = 0; o < 2 && !found; ++o) {
+            Class owner = owners[o];
+            if (!owner) {
                 continue;
             }
-            const char *types = method_getTypeEncoding(m);
-            g_completionHasError = (types && strstr(types, "@?<v@?B@\"NSError\">") != nullptr);
-            IMP prev = method_setImplementation(m, reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion));
-            if (prev && prev != reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion)) {
-                g_originalImp = prev;
-                found = true;
-                os_log_info(compatLog(),
-                            "installed BAA V1 header suppression on %s (completion_has_error=%d, types=%{public}s)",
-                            class_getName(classes[i]), g_completionHasError ? 1 : 0,
-                            types ? types : "(null)");
+            if (o == 1) {
+                ++scannedMetaclasses;
             }
-            break;
+            unsigned int methodCount = 0;
+            Method *methods = class_copyMethodList(owner, &methodCount);
+            if (!methods) {
+                continue;
+            }
+            for (unsigned int j = 0; j < methodCount; ++j) {
+                Method m = methods[j];
+                if (!sel_isEqual(method_getName(m), sel)) {
+                    continue;
+                }
+                const char *types = method_getTypeEncoding(m);
+                g_completionHasError = (types && strstr(types, "@?<v@?B@\"NSError\">") != nullptr);
+                IMP prev = method_setImplementation(m, reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion));
+                if (prev && prev != reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion)) {
+                    g_originalImp = prev;
+                    found = true;
+                    os_log_info(compatLog(),
+                                "installed BAA V1 header suppression on %s (%s, completion_has_error=%d, types=%{public}s)",
+                                class_getName(classes[i]), o == 1 ? "class" : "instance",
+                                g_completionHasError ? 1 : 0, types ? types : "(null)");
+                }
+                break;
+            }
+            free(methods);
         }
-        free(methods);
     }
     free(classes);
 
     if (found) {
         g_installed.store(true, std::memory_order_release);
     } else {
-        os_log_error(compatLog(), "shouldAddBAAV1HeadersWithCompletion: not found in akd class list");
+        os_log_error(compatLog(), "shouldAddBAAV1HeadersWithCompletion: not found in akd class/metaclass list (metaclasses=%d)",
+                     scannedMetaclasses);
     }
     return found;
 }
