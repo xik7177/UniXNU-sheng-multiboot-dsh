@@ -79,7 +79,7 @@ jobs:
           tomls = [norm(l) for l in listing.splitlines() if norm(l).lower().endswith(".toml")]
           print("tomls:", tomls, flush=True)
           
-          WANT = ["aks-sls=3", "aks-data-identity=2", "aks-user-notfound=0", "passcode-reset=1", "aks-keybag=1"]
+          WANT = ["aks-sls=3", "aks-data-identity=2", "aks-user-notfound=0", "aks-keybag=0"]
           patched = 0
           for t in tomls:
               p = work / ("x_" + os.path.basename(t))
@@ -93,12 +93,14 @@ jobs:
                           raise SystemExit("no args in " + t)
                       args = m.group(1)
                       toks = [x for x in args.split() if not x.startswith("aks-data-identity=")
-                              and x != "aks-user-notfound=0" and x != "passcode-reset=1"]
+                              and not x.startswith("aks-keybag=")
+                              and x not in ("aks-user-notfound=0", "aks-user-notfound=1",
+                                            "passcode-reset=0", "passcode-reset=1")]
                       # insert wanted flags after aks-sls=3
                       if "aks-sls=3" not in toks:
                           toks.append("aks-sls=3")
                       i = toks.index("aks-sls=3") + 1
-                      extra = ["aks-data-identity=2", "aks-user-notfound=0", "passcode-reset=1", "aks-keybag=1"]
+                      extra = ["aks-data-identity=2", "aks-user-notfound=0", "aks-keybag=0"]
                       toks[i:i] = [x for x in extra if x not in toks]
                       new_args = " ".join(toks)
                       if len(new_args.encode()) >= 999:
