@@ -294,6 +294,55 @@ jobs:
           grep -n "kAkdArg" profiles/os/macos-27.3-26C5035r/patches/xnu-12377/owner-compat-inject.patch
           grep -n "akd-baa-compat/build.py" scripts/build-boot-runtime.py
 
+      - name: compat legacy fingerprint builder
+        working-directory: UniXNU
+        run: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/build-boot-runtime.py')
+          s = p.read_text()
+          old = "\n".join([
+              "    touchid = work / 'fingerprint-touchid'",
+              "    touchid.mkdir()",
+              "    shutil.copy2(fingerprint / 'sheng-biometricd', touchid / 'sheng-biometricd')",
+              "    libexec = work / 'fingerprint-libexec'",
+              "    libexec.mkdir()",
+              "    shutil.copy2(fingerprint / 'sheng-biometricd', libexec / 'biometrickitd')",
+              "    candidate = work / 'fingerprint-addon.bin'",
+              "    script('addon-add-dir.py', addon, candidate, 'fingerprint', touchid,",
+              "           'libexec', libexec, 'firmware', firmware / 'firmware')",
+          ])
+          new = "\n".join([
+              "    if (fingerprint / 'sheng-biometricd').is_file():",
+              "        touchid = work / 'fingerprint-touchid'",
+              "        touchid.mkdir()",
+              "        shutil.copy2(fingerprint / 'sheng-biometricd', touchid / 'sheng-biometricd')",
+              "        libexec = work / 'fingerprint-libexec'",
+              "        libexec.mkdir()",
+              "        shutil.copy2(fingerprint / 'sheng-biometricd', libexec / 'biometrickitd')",
+              "        candidate = work / 'fingerprint-addon.bin'",
+              "        script('addon-add-dir.py', addon, candidate, 'fingerprint', touchid,",
+              "               'libexec', libexec, 'firmware', firmware / 'firmware')",
+              "    else:",
+              "        # Legacy device builder (Xiaomi Fingerprint.app + LaunchDaemon)",
+              "        # does not produce sheng-biometricd; keep pre-TouchID addon layout.",
+              "        jobs = work / 'fingerprint-jobs'",
+              "        jobs.mkdir()",
+              "        plist_candidates = sorted(fingerprint.glob('org.unixnu.*fingerprint*.plist'))",
+              "        if not plist_candidates:",
+              "            raise ValueError('fingerprint runtime builder produced no LaunchDaemon plist')",
+              "        shutil.copy2(plist_candidates[0], jobs)",
+              "        candidate = work / 'fingerprint-addon.bin'",
+              "        script('addon-add-dir.py', addon, candidate, 'fingerprint', fingerprint,",
+              "               'Library/LaunchDaemons', jobs, 'firmware', firmware / 'firmware')",
+          ])
+          assert old in s, 'upstream fingerprint block changed; update compat patch'
+          p.write_text(s.replace(old, new, 1))
+          print('compat: build_fingerprint_runtime patched for legacy device builder')
+          PY
+          grep -n "sheng-biometricd" scripts/build-boot-runtime.py | head -5
+
       - name: update AppleKeyStoreState (class 10/11 keybag mapping)
         run: |
           set -e
