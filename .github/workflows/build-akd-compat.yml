@@ -1,0 +1,16 @@
+name: build-akd-compat
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build akd BAA compat dylib (v2)
+        run: |
+          set -e
+          python3 akd_baa_compat/build.py out macos27 --pagesize 16384
+      - uses: actions/upload-artifact@v4
+        with:
+          name: akd-compat-v2
+          path: out/lib/libunixnu_akd_baa_compat.dylib
