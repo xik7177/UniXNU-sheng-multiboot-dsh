@@ -20,8 +20,13 @@
 // Safety:
 //   - Only active inside akd (or when UNIXNU_AKD_BAA_COMPAT_FORCE=1).
 //   - Kill switch: UNIXNU_AKD_BAA_COMPAT=0 restores the original implementation.
-//   - The completion block ABI is read from method_getTypeEncoding() at swizzle
-//     time so both v24@0:8@?<v@?B>16 and v24@0:8@?<v@?B@"NSError">16 are safe.
+//   - The completion block is invoked through a typed block call so clang emits
+//     the arm64e ptrauth `blraa` with the block field's address diversity. A
+//     plain C function-pointer call (blraaz) traps with EXC_ARM_PAC_FAIL because
+//     akd's stack block signs its invoke pointer with `pacia` keyed on the
+//     invoke field address (seen in akd 26C5035r at 0x100011da4).
+//   - Both v@?B and v@?B@"NSError" block arities are supported (selected from
+//     method_getTypeEncoding() at swizzle time).
 //   - Bootstrapped from +load (no __mod_init_func, matching -Wl,-no_inits).
 
 #import <Foundation/Foundation.h>
@@ -51,15 +56,6 @@ static std::atomic<unsigned int> g_suppressed{0};
 static bool g_completionHasError = false;
 static IMP g_originalImp = nullptr;
 
-// Invoke the completion block through its ABI layout instead of an ARC
-// __bridge cast to a block pointer (clang rejects id -> block __bridge).
-struct AkdBaBlockLayout {
-    void *isa;
-    int32_t flags;
-    int32_t reserved;
-    void (*invoke)(void *, ...);
-};
-
 bool isAkdProcess(void) {
     const char *force = getenv("UNIXNU_AKD_BAA_COMPAT_FORCE");
     if (force && strcmp(force, "1") == 0) {
@@ -75,26 +71,38 @@ bool isAkdProcess(void) {
     return strcmp(base, "akd") == 0;
 }
 
+// Is the object actually a block? Blocks live in __NSStackBlock__ /
+// __NSMallocBlock__ / __NSGlobalBlock__ (or the concrete classes' subclasses).
+bool isBlockObject(id obj) {
+    Class cls = object_getClass(obj);
+    const char *name = cls ? class_getName(cls) : nullptr;
+    return name != nullptr && strstr(name, "Block") != nullptr;
+}
+
 void swizzled_shouldAddBAAV1HeadersWithCompletion(id self, SEL _cmd, id completion) {
-    bool disabled = g_disabled.load(std::memory_order_relaxed);
-    if (disabled || !g_originalImp) {
-        ((void (*)(id, SEL, id))g_originalImp)(self, _cmd, completion);
+    if (!g_originalImp) {
+        // Hook installed without a previous IMP: nothing to fall back to.
         return;
     }
     g_suppressed.fetch_add(1, std::memory_order_relaxed);
     if (!completion || completion == [NSNull null]) {
         return;
     }
-    auto *blk = static_cast<struct AkdBaBlockLayout *>((__bridge void *)completion);
-    if (!blk->invoke) {
+    if (!isBlockObject(completion)) {
+        os_log_error(compatLog(),
+                     "completion is not a block (class=%{public}s); suppressing without callback",
+                     object_getClass(completion) ? class_getName(object_getClass(completion)) : "(null)");
         return;
     }
+    // Call through typed block pointers. On arm64e the block's invoke field is
+    // signed with ptrauth address diversity (the invoke field's own address),
+    // so only a compiler-emitted block call (blraa) authenticates correctly.
     if (g_completionHasError) {
-        auto invoke = reinterpret_cast<void (*)(void *, BOOL, NSError *)>(blk->invoke);
-        invoke(blk, NO, nil);
+        void (^cb)(BOOL, NSError *) = (__bridge void (^)(BOOL, NSError *))completion;
+        cb(NO, nil);
     } else {
-        auto invoke = reinterpret_cast<void (*)(void *, BOOL)>(blk->invoke);
-        invoke(blk, NO);
+        void (^cb)(BOOL) = (__bridge void (^)(BOOL))completion;
+        cb(NO);
     }
 }
 
@@ -152,8 +160,8 @@ bool installAkdBaCompatHooks(void) {
                 if (prev && prev != reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion)) {
                     g_originalImp = prev;
                     found = true;
-                    os_log_info(compatLog(),
-                                "installed BAA V1 header suppression on %s (%s, selector=%{public}s, completion_has_error=%d, types=%{public}s)",
+                    os_log(compatLog(),
+                           "installed BAA V1 header suppression on %s (%s, selector=%{public}s, completion_has_error=%d, types=%{public}s)",
                                 class_getName(classes[i]), o == 1 ? "class" : "instance",
                                 matchedName ? matchedName : "(null)",
                                 g_completionHasError ? 1 : 0, types ? types : "(null)");
