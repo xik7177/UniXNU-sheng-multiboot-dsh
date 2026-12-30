@@ -294,6 +294,17 @@ jobs:
           grep -n "kAkdArg" profiles/os/macos-27.3-26C5035r/patches/xnu-12377/owner-compat-inject.patch
           grep -n "akd-baa-compat/build.py" scripts/build-boot-runtime.py
 
+      - name: update AppleKeyStoreState (class 10/11 keybag mapping)
+        run: |
+          set -e
+          KEXT=UniXNU/drivers/AppleKeyStoreState
+          test -d "$KEXT"
+          git -C "$KEXT" fetch --depth 1 https://github.com/UniXNU/AppleKeyStoreState.git 25b0619fcd700be9e3d0289c7a6b7404a6f69df5
+          git -C "$KEXT" checkout 25b0619fcd700be9e3d0289c7a6b7404a6f69df5
+          grep -n -A10 'inline bool mapProtectionClass' "$KEXT/NativeKeyStoreKeybag.h"
+          grep -q 'kKeyClassCku: outIdx = kIdxC' "$KEXT/NativeKeyStoreKeybag.h"
+          grep -q 'kKeyClassDku: outIdx = kIdxD' "$KEXT/NativeKeyStoreKeybag.h"
+
       - name: platform seed
         id: seed-key
         env:
