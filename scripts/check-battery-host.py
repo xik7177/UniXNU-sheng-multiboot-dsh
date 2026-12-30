@@ -34,6 +34,16 @@ REQUIRED_BATTERY_TOKENS = (
     'setExternalChargeCapable(s.external && !s.charge_inhibited)',
     'BmSmartChg',
     'bm.smart_chg_mode',
+    'class AppleSmartBattery : public IOPMPowerSource',
+    'OSDefineMetaClassAndStructors(AppleSmartBattery, IOPMPowerSource)',
+    '"PowerTelemetryData"',
+    '"SystemVoltageIn"',
+    '"SystemCurrentIn"',
+    '"SystemPowerIn"',
+    '"BatteryPower"',
+    '"SystemLoad"',
+    '"AvgTimeToFull"',
+    '"AvgTimeToEmpty"',
 )
 
 battery_src = (PACKAGE / 'ShengBattery.cpp').read_text()
