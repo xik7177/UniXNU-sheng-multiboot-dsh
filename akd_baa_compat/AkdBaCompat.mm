@@ -79,31 +79,44 @@ bool isBlockObject(id obj) {
     return name != nullptr && strstr(name, "Block") != nullptr;
 }
 
-void swizzled_shouldAddBAAV1HeadersWithCompletion(id self, SEL _cmd, id completion) {
+// On arm64e the block's invoke field is ptrauth-signed with address diversity
+// (akd 26C5035r builds a stack block with `pacia x16, x9`, x9 = &invoke field).
+// A hand-rolled invoke call compiles to `blraaz` (zero diversity) and traps with
+// EXC_ARM_PAC_FAIL, so the completion must be declared as a real block pointer
+// here and invoked directly; clang then emits the matching `blraa`.
+void swizzled_baa_completion_bool(id self, SEL _cmd, void (^completion)(BOOL)) {
+    (void)self;
+    (void)_cmd;
     if (!g_originalImp) {
-        // Hook installed without a previous IMP: nothing to fall back to.
         return;
     }
     g_suppressed.fetch_add(1, std::memory_order_relaxed);
-    if (!completion || completion == [NSNull null]) {
+    if (!completion) {
         return;
     }
     if (!isBlockObject(completion)) {
-        os_log_error(compatLog(),
-                     "completion is not a block (class=%{public}s); suppressing without callback",
-                     object_getClass(completion) ? class_getName(object_getClass(completion)) : "(null)");
+        os_log_error(compatLog(), "completion is not a block; suppressing without callback");
         return;
     }
-    // Call through typed block pointers. On arm64e the block's invoke field is
-    // signed with ptrauth address diversity (the invoke field's own address),
-    // so only a compiler-emitted block call (blraa) authenticates correctly.
-    if (g_completionHasError) {
-        void (^cb)(BOOL, NSError *) = (__bridge void (^)(BOOL, NSError *))completion;
-        cb(NO, nil);
-    } else {
-        void (^cb)(BOOL) = (__bridge void (^)(BOOL))completion;
-        cb(NO);
+    completion(NO);
+}
+
+void swizzled_baa_completion_bool_error(id self, SEL _cmd,
+                                        void (^completion)(BOOL, NSError *)) {
+    (void)self;
+    (void)_cmd;
+    if (!g_originalImp) {
+        return;
     }
+    g_suppressed.fetch_add(1, std::memory_order_relaxed);
+    if (!completion) {
+        return;
+    }
+    if (!isBlockObject(completion)) {
+        os_log_error(compatLog(), "completion is not a block; suppressing without callback");
+        return;
+    }
+    completion(NO, nil);
 }
 
 bool installAkdBaCompatHooks(void) {
@@ -156,8 +169,11 @@ bool installAkdBaCompatHooks(void) {
                 const char *matchedName = sel_getName(methodSel);
                 const char *types = method_getTypeEncoding(m);
                 g_completionHasError = (types && strstr(types, "@?<v@?B@\"NSError\">") != nullptr);
-                IMP prev = method_setImplementation(m, reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion));
-                if (prev && prev != reinterpret_cast<IMP>(swizzled_shouldAddBAAV1HeadersWithCompletion)) {
+                IMP replacement = g_completionHasError
+                    ? reinterpret_cast<IMP>(swizzled_baa_completion_bool_error)
+                    : reinterpret_cast<IMP>(swizzled_baa_completion_bool);
+                IMP prev = method_setImplementation(m, replacement);
+                if (prev && prev != replacement) {
                     g_originalImp = prev;
                     found = true;
                     os_log(compatLog(),
