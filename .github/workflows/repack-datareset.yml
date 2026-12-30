@@ -78,7 +78,7 @@ jobs:
           tomls = [norm(l) for l in listing.splitlines() if norm(l).lower().endswith(".toml")]
           print("tomls:", tomls, flush=True)
           
-          WANT = ["aks-sls=3", "aks-data-identity=2", "aks-user-notfound=0", "passcode-reset=1", "aks-keybag=1", "data-reset=1"]
+          WANT = ["aks-sls=3", "aks-data-identity=2", "aks-user-notfound=0", "passcode-reset=1", "aks-keybag=1"]
           patched = 0
           for t in tomls:
               p = work / ("x_" + os.path.basename(t))
@@ -97,7 +97,7 @@ jobs:
                       if "aks-sls=3" not in toks:
                           toks.append("aks-sls=3")
                       i = toks.index("aks-sls=3") + 1
-                      extra = ["aks-data-identity=2", "aks-user-notfound=0", "passcode-reset=1", "aks-keybag=1"]
+                      extra = ["aks-data-identity=2", "aks-user-notfound=0", "passcode-reset=1", "aks-keybag=1", "data-reset=1"]
                       toks[i:i] = [x for x in extra if x not in toks]
                       new_args = " ".join(toks)
                       if len(new_args.encode()) >= 999:
