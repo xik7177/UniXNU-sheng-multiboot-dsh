@@ -155,7 +155,7 @@ jobs:
           dst = outp / "boot-12gb-unf0b.img"
           dst.write_bytes(image)
           print("WROTE", dst, len(image), "sha256", hashlib.sha256(image).hexdigest(), flush=True)
-PYEOF
+          PYEOF
           ls -l out; sha256sum out/*.img
       - uses: actions/upload-artifact@v4
         with:
