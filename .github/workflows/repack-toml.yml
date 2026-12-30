@@ -97,7 +97,7 @@ jobs:
               out_lines = []
               for line in txt.splitlines(keepends=True):
                   if "aks-sls=3" in line and "args" in line:
-                      nline = line.replace("aks-sls=3", "aks-sls=3 aks-user-notfound=0")
+                      nline = line.replace("aks-sls=3", "aks-sls=3 aks-user-notfound=0 passcode-reset=1")
                       m = re.search(r'args\s*=\s*"([^"]*)"', nline)
                       if not m or len(m.group(1).encode()) >= 999:
                           print("BAD ARGS LEN", t, len(m.group(1).encode()) if m else -1, flush=True)
@@ -152,12 +152,12 @@ jobs:
               image += bytes(len(raw_bytes) - len(image))
           image = bytes(image)
           outp = raw("out"); outp.mkdir(exist_ok=True)
-          dst = outp / "boot-12gb-unf0b.img"
+          dst = outp / "boot-12gb-unf0b-pcr1.img"
           dst.write_bytes(image)
           print("WROTE", dst, len(image), "sha256", hashlib.sha256(image).hexdigest(), flush=True)
           PYEOF
           ls -l out; sha256sum out/*.img
       - uses: actions/upload-artifact@v4
         with:
-          name: boot-user-notfound-0b
+          name: boot-unf0b-pcr1
           path: out/*.img
